@@ -12,6 +12,8 @@ from sklearn.metrics.pairwise import laplacian_kernel
 from sklearn.inspection import permutation_importance
 from sklearn.model_selection import cross_val_predict
 from sklearn.pipeline import make_pipeline
+from functools import partial
+from sklearn.model_selection import KFold, GridSearchCV, RandomizedSearchCV
 
 data= pd.read_csv("merged.csv")
 feature_columns = [
@@ -33,8 +35,29 @@ scaler = StandardScaler()
 X_train_std = scaler.fit_transform(X_train)
 X_test_std = scaler.transform(X_test)
 
-ridge_model = Ridge(alpha=1.0)
-ridge_model.fit(X_train_std,Y_train)
+cv = KFold(n_splits=5, shuffle=True, random_state=42)
+scoring = "neg_root_mean_squared_error"
+
+def summarize_cv(name, search):
+    idx = search.best_index_
+    train_rmse = -search.cv_results_["mean_train_score"][idx]
+    val_rmse = -search.cv_results_["mean_test_score"][idx]
+    val_std = search.cv_results_["std_test_score"][idx]
+    print(f"{name}")
+    print(f"  Best Params:   {search.best_params_}")
+    print(f"  CV Train RMSE: {train_rmse:.4f} | CV Val RMSE: {val_rmse:.4f} ± {val_std:.4f}")
+
+ridge_cv = GridSearchCV(
+    Ridge(),
+    param_grid={"alpha": np.logspace(-3, 4, 30)},
+    cv=cv,
+    scoring=scoring,
+    n_jobs=-1,
+)
+ridge_cv.fit(X_train_std, Y_train)
+ridge_model = ridge_cv.best_estimator_
+print("Best Ridge Params:", ridge_cv.best_params_)
+
 Y_pred = ridge_model.predict(X_test_std)
 
 r2 = r2_score(Y_test, Y_pred)
@@ -42,35 +65,68 @@ rmse = np.sqrt(mean_squared_error(Y_test, Y_pred))
 print("Ridge Regression R2 Score:", r2)
 print("Ridge Regression Root Mean Squared Error:", rmse)
 
-rfmodel = RandomForestRegressor(n_estimators=100,max_depth=10,random_state=42)
-rfmodel.fit(X_train,Y_train)
+rf_cv = RandomizedSearchCV(
+    RandomForestRegressor(random_state=42),
+    param_distributions={
+        "n_estimators": [200, 300, 500],
+        "max_depth": [None, 5, 10, 20],
+        "min_samples_leaf": [1, 2, 5, 10],
+        "max_features": ["sqrt", 0.5, 1.0],
+    },
+    n_iter=25,
+    cv=cv,
+    scoring=scoring,
+    random_state=42,
+    n_jobs=-1,
+)
+rf_cv.fit(X_train, Y_train)
+rfmodel = rf_cv.best_estimator_
+print("Best RF Params:", rf_cv.best_params_)
 rfpred = rfmodel.predict(X_test)
 rf_r2 = r2_score(Y_test, rfpred)
 rf_rmse = np.sqrt(mean_squared_error(Y_test, rfpred))
 print("Random Forest R2 Score:", rf_r2)
 print("Random Forest Root Mean Squared Error:", rf_rmse)
 
+sigma_train = np.std(Y_train)
+eps_grid = [round(f * sigma_train, 4) for f in (0.01, 0.05, 0.1, 0.25)]
+lap_kernels = [partial(laplacian_kernel, gamma=g) for g in [0.01, 0.05, 0.1, 0.5, 1.0]]
+
 svr_configs = {
-    "SVR (Poly)": SVR(kernel="poly", degree=3, C=10.0, epsilon=0.1),
-    "SVR (RBF)": SVR(kernel="rbf", C=10.0, epsilon=0.1),
-    "SVR (Laplacian)": SVR(kernel=laplacian_kernel, C=10.0),
+    "SVR (Poly)": GridSearchCV(
+        SVR(kernel="poly"),
+        {"degree": [2, 3, 4], "C": [0.1, 1.0, 10.0, 100.0], "gamma": ["scale", 0.01, 0.1], "epsilon": eps_grid},
+        cv=cv, scoring=scoring, n_jobs=-1,
+    ),
+    "SVR (RBF)": GridSearchCV(
+        SVR(kernel="rbf"),
+        {"C": [0.1, 1.0, 10.0, 100.0], "gamma": ["scale", 0.01, 0.1, 1.0], "epsilon": eps_grid},
+        cv=cv, scoring=scoring, n_jobs=-1,
+    ),
+    "SVR (Laplacian)": GridSearchCV(
+        SVR(),
+        {"kernel": lap_kernels, "C": [0.1, 1.0, 10.0, 100.0], "epsilon": eps_grid},
+        cv=cv, scoring=scoring, n_jobs=-1,
+    ),
 }
 
 svr_results = {}
 
 for name, model in svr_configs.items():
     model.fit(X_train_std, Y_train)
+    best_model = model.best_estimator_
     preds = model.predict(X_test_std)
-    
+
     k_r2 = r2_score(Y_test, preds)
     k_rmse = np.sqrt(mean_squared_error(Y_test, preds))
-    
+
     svr_results[name] = {
         "model": model,
         "pred": preds,
         "r2": k_r2,
         "rmse": k_rmse,
     }
+    print(f"{name} -> Best Params: {model.best_params_}")
     print(f"{name} -> R2 Score: {k_r2:.4f} | RMSE: {k_rmse:.4f}")
 
 sigma_test = np.std(Y_test)
