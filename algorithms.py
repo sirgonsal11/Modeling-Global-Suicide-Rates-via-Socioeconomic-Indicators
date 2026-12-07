@@ -10,6 +10,8 @@ from sklearn.svm import SVR
 from sklearn.metrics import f1_score
 from sklearn.metrics.pairwise import laplacian_kernel
 from sklearn.inspection import permutation_importance
+from sklearn.model_selection import cross_val_predict
+from sklearn.pipeline import make_pipeline
 
 data= pd.read_csv("merged.csv")
 feature_columns = [
@@ -580,4 +582,101 @@ ax.grid(axis="y", linestyle="--", alpha=0.4)
 ax.legend(loc="upper right", fontsize=8, frameon=True, facecolor="white")
 
 plt.tight_layout()
+plt.show()
+
+ridge_pipe = make_pipeline(StandardScaler(), Ridge(alpha=1.0))
+svr_lap_pipe = make_pipeline(StandardScaler(), SVR(kernel=laplacian_kernel, C=10.0))
+
+ridge_cv_pred = cross_val_predict(ridge_pipe, X, Y, cv=5)
+svr_lap_cv_pred = cross_val_predict(svr_lap_pipe, X, Y, cv=5)
+
+country_res_df = pd.DataFrame({
+    "Country": data["Entity"],
+    "Year": data["Year"],
+    "actual": Y,
+    "ridge_pred": ridge_cv_pred,
+    "svr_lap_pred": svr_lap_cv_pred,
+})
+
+country_res_df["ridge_res"] = country_res_df["actual"] - country_res_df["ridge_pred"]
+country_res_df["svr_lap_res"] = country_res_df["actual"] - country_res_df["svr_lap_pred"]
+
+country_summary = country_res_df.groupby("Country").agg(
+    n_years=("Year", "count"),
+    actual_mean=("actual", "mean"),
+    ridge_mean_res=("ridge_res", "mean"),
+    ridge_pct_under=("ridge_res", lambda s: (s > 0).mean() * 100),
+    svr_lap_mean_res=("svr_lap_res", "mean"),
+    svr_lap_pct_under=("svr_lap_res", lambda s: (s > 0).mean() * 100),
+).reset_index()
+
+country_summary["both_underpredicted"] = (
+    (country_summary["n_years"] >= 5)
+    & (country_summary["ridge_pct_under"] >= 80)
+    & (country_summary["svr_lap_pct_under"] >= 80)
+)
+
+country_summary["both_overpredicted"] = (
+    (country_summary["n_years"] >= 5)
+    & (country_summary["ridge_pct_under"] <= 20)
+    & (country_summary["svr_lap_pct_under"] <= 20)
+)
+
+country_ranking = country_summary.sort_values(by="svr_lap_mean_res", ascending=False).reset_index(drop=True)
+
+print("\n--- Full Country Residual Ranking (Sorted by SVR Laplacian Mean Residual) ---")
+print(country_ranking.to_string(index=False))
+
+consistently_higher = country_ranking[country_ranking["both_underpredicted"]].head(10)
+consistently_lower = country_ranking[country_ranking["both_overpredicted"]].tail(10)
+
+print("\n--- Top 10 Consistently Underpredicted Countries (Both Models >= 80% of Years) ---")
+print(consistently_higher.to_string(index=False))
+
+print("\n--- Top 10 Consistently Overpredicted Countries (Both Models <= 20% of Years) ---")
+print(consistently_lower.to_string(index=False))
+
+top_outliers = pd.concat([consistently_higher, consistently_lower]).sort_values(by="svr_lap_mean_res", ascending=True)
+
+fig, ax = plt.subplots(figsize=(11, 8), dpi=120)
+y_pos = np.arange(len(top_outliers))
+height = 0.35
+
+ax.barh(
+    y_pos - height / 2,
+    top_outliers["ridge_mean_res"],
+    height,
+    label="Ridge Regression",
+    color="#2ecc71",
+    edgecolor="black",
+    linewidth=0.5,
+    alpha=0.85,
+)
+ax.barh(
+    y_pos + height / 2,
+    top_outliers["svr_lap_mean_res"],
+    height,
+    label="SVR (Laplacian)",
+    color="#9b59b6",
+    edgecolor="black",
+    linewidth=0.5,
+    alpha=0.85,
+)
+
+ax.axvline(0, color="black", linewidth=0.8)
+ax.set_yticks(y_pos)
+ax.set_yticklabels(top_outliers["Country"], fontsize=9)
+ax.set_xlabel("Mean Residual: Actual - Predicted (per 100k)", fontsize=10, fontweight="bold", labelpad=8)
+ax.set_ylabel("Country", fontsize=10, fontweight="bold")
+ax.set_title(
+    "Country-Level Residual Comparison: Ridge Regression vs. SVR (Laplacian)\n(Positive = Underpredicted | Negative = Overpredicted)",
+    fontsize=10,
+    fontweight="bold",
+    pad=12,
+)
+ax.grid(axis="x", linestyle="--", alpha=0.4)
+ax.legend(loc="lower right", fontsize=9, frameon=True, facecolor="white")
+
+plt.subplots_adjust(left=0.22, right=0.96, top=0.90, bottom=0.10)
+plt.savefig("country_residuals.png", dpi=300, bbox_inches="tight")
 plt.show()
