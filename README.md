@@ -1,4 +1,4 @@
-# Modeling-Global-Suicide-Rates-via-Socioeconomic-Indicators
+# Modeling Global Suicide Rates Through Socioeconomic Indicators
 
 This project compares ridge regression and random forest regression for predicting suicide rates per 100,000 people using country-level mental health prevalence, GDP per capita, and year.
 
